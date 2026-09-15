@@ -134,3 +134,63 @@ not yet analysed by NVD). Different era, different failure mode.
    alternative would be date-windowed sampling across several years; NVD caps
    `pubStartDate`/`pubEndDate` ranges at 120 days, so that needs many more requests.
    Noted as a limitation rather than solved.
+
+---
+
+## Stage 2 — Index + search CLI
+
+### Why cosine, and why normalise
+`all-MiniLM-L6-v2` is trained with a cosine objective, so the collection is created
+with `hnsw:space: cosine` and embeddings are L2-normalised at encode time
+(`normalize_embeddings=True`). Chroma returns a *distance*; the CLI prints
+`similarity = 1 - distance` because a similarity that rises with relevance is what a
+reader expects from a "score" column.
+
+### Metadata filters are pushed to Chroma, never applied afterwards
+`build_where()` builds a Chroma `where` clause that is passed into `collection.query`:
+
+```python
+{"$and": [{"primary_cwe": {"$eq": "CWE-79"}},
+          {"cvss_v31_severity": {"$in": ["HIGH", "CRITICAL"]}}]}
+```
+
+**Why this matters beyond tidiness:** if you fetch k results and *then* drop the ones
+that fail the filter, you return fewer than k. Precision@k computed on a list that is
+sometimes 10 long and sometimes 3 long is not Precision@k. Pushing the filter down
+means Chroma searches until it has k *matching* neighbours. I verified the pushdown
+on a 3-vector fixture before building the real index, and on the real index
+`--cwe CWE-79 --min-severity HIGH` returns exactly 5 records, all CWE-79 and all
+HIGH/CRITICAL.
+
+### `--min-severity` is a ladder over the categorical field, not a score comparison
+Severity is stored as the CVSS v3.1 label and `--min-severity HIGH` expands to
+`$in ["HIGH", "CRITICAL"]`. The alternative — `cvss_v31_score >= 7.0` — would be
+equivalent for records that have a score, but 10% of the corpus has no v3.1 vector at
+all. Filtering on the label keeps the semantics explicit, and those records carry
+`UNKNOWN` so they are filterable rather than invisible.
+
+Chroma metadata cannot hold nulls, so: severity missing -> the string `UNKNOWN`;
+score missing -> the key is omitted entirely, which makes any future range filter
+exclude them. That is the right default, since an unknown score should not satisfy
+"at least HIGH".
+
+### Resumability
+Indexing walks the corpus in batches of 256; each batch first asks Chroma which of
+its ids already exist (`collection.get(ids=..., include=[])`) and encodes only the
+remainder. Re-running a complete build reports `added 0, skipped 17208` and costs
+about 10 seconds. Interrupting a build loses at most one batch.
+
+**Why id-based rather than a checkpoint file:** the collection *is* the checkpoint.
+A separate progress file could disagree with the actual collection contents after a
+crash; asking the collection directly cannot.
+
+### Build cost (useful to know if asked "how does this scale")
+17,208 descriptions, MiniLM on CPU, batch 256: **7 min 11 s**, ~40 records/sec,
+77 MB on disk. The embedding model is the bottleneck, not Chroma.
+
+### An observation that foreshadows Stage 3
+Searching "use after free in the browser rendering engine" returns three Chrome CVEs
+whose descriptions are near-identical boilerplate ("Use after free in {Browser, V8,
+Views} in Google Chrome prior to ..."). Retrieving those is trivially easy and they
+would inflate the dense retriever's score without demonstrating any semantic ability.
+This is precisely what the near-duplicate control in Stage 3 exists to measure.
