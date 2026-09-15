@@ -105,3 +105,66 @@ class RandomRetriever:
             picked = self.rng.choice(len(self.corpus_ids), size=take, replace=False)
             results.append(_strip_self_and_truncate(self.corpus_ids[picked].tolist(), query_id, n))
         return results
+
+
+class ExactDenseRetriever:
+    """Dense retrieval by exact cosine over the vectors Chroma stores.
+
+    Why not just call `collection.query`? Chroma's HNSW search is approximate and
+    is *not* reproducible across processes: repeated runs return the same results
+    within one process, but a fresh interpreter can return a slightly different
+    neighbour set for a small fraction of queries. That is fine for interactive
+    search -- and `search.py` uses it -- but it breaks the requirement that two
+    evaluation runs on the same cache produce identical metrics.
+
+    So the experiment reads the stored embeddings once and ranks them by exact
+    cosine similarity. Consequences worth stating plainly:
+
+    * The measurement becomes a property of the embedding model rather than of
+      HNSW's approximation error, which is what the hypothesis is actually about.
+    * Ties are broken by CVE id ascending, so ordering is total and stable.
+    * Metadata filtering still goes through Chroma (`collection.get(where=...)`),
+      a deterministic metadata scan, so filter semantics stay identical to the CLI.
+    """
+
+    def __init__(self, collection, model, batch_size: int = 64,
+                 where: dict[str, Any] | None = None, name: str = "dense"):
+        self.model = model
+        self.batch_size = batch_size
+        self.name = name
+
+        stored = collection.get(include=["embeddings"])
+        self.ids = np.asarray(stored["ids"])
+        self.matrix = np.asarray(stored["embeddings"], dtype=np.float32)
+        # vectors were normalised at index time; renormalise defensively so that a
+        # dot product is exactly cosine similarity
+        norms = np.linalg.norm(self.matrix, axis=1, keepdims=True)
+        self.matrix = self.matrix / np.where(norms == 0, 1.0, norms)
+
+        if where is None:
+            self.allowed = np.ones(len(self.ids), dtype=bool)
+        else:
+            allowed_ids = set(collection.get(where=where, include=[])["ids"])
+            self.allowed = np.array([cid in allowed_ids for cid in self.ids], dtype=bool)
+        log.info("%s: %d of %d vectors pass the metadata filter",
+                 name, int(self.allowed.sum()), len(self.ids))
+
+        # lexsort tie-break key: equal scores resolve by CVE id ascending
+        self._id_order = np.argsort(self.ids, kind="stable")
+
+    def retrieve(self, query_ids: Sequence[str], query_texts: Sequence[str], n: int) -> list[list[str]]:
+        candidate_positions = np.flatnonzero(self.allowed)
+        candidate_ids = self.ids[candidate_positions]
+        candidate_matrix = self.matrix[candidate_positions]
+
+        results: list[list[str]] = []
+        for start in range(0, len(query_texts), self.batch_size):
+            batch_ids = query_ids[start : start + self.batch_size]
+            batch_texts = query_texts[start : start + self.batch_size]
+            embeddings = embed(self.model, batch_texts, batch_size=self.batch_size)
+            scores = np.asarray(embeddings, dtype=np.float32) @ candidate_matrix.T
+            for query_id, row in zip(batch_ids, scores):
+                # primary key: score descending; secondary: id ascending
+                order = np.lexsort((candidate_ids, -row))[: n + 1]
+                results.append(_strip_self_and_truncate(candidate_ids[order].tolist(), query_id, n))
+        return results

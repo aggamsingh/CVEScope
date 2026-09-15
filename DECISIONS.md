@@ -106,6 +106,12 @@ output instead of silently filtering.
 
 ### Resulting corpus (newest 20k, pinned at startIndex 370000)
 
+*The two tables in this section are ingest statistics recorded at the time the
+decision was made, kept because they are the evidence for it. They are not metric
+values and nothing reads them. Live corpus figures are regenerated into
+`data/corpus_stats.json` and `results/results.md` on every run; the archived
+oldest-20k run is in `data/corpus_stats_oldest_20k.json`.*
+
 | | |
 |---|---|
 | records seen | 20,000 |
@@ -296,3 +302,80 @@ One seed in config drives query sampling and the random retriever. Sampling iter
 CWEs in sorted order so the sequence of RNG draws cannot depend on dict ordering.
 Verified by running the harness twice and comparing `metrics.json` with
 `generated_at` removed: byte-identical.
+
+---
+
+## Stage 4 — Tests, README, and a reproducibility bug
+
+### The bug: Chroma's HNSW search is not reproducible across processes
+The brief required that two runs on the same cache produce identical metrics. After
+writing the README's reproducibility section I went to verify the claim rather than
+assert it, and it failed.
+
+**Diagnosis:**
+1. First comparison of two full runs showed differences confined to the
+   severity-filtered dense arm. Small differences, but real.
+2. Querying the collection repeatedly *inside one process* gave identical results
+   every time — so it was not a seeding problem in my code.
+3. Querying from three *fresh interpreters* diverged: a small fraction of query
+   result lists differed, in both the filtered and unfiltered paths.
+
+HNSW is an approximate index. Its traversal is sensitive to process-level state, so a
+handful of queries land on a slightly different neighbour set each run. That is
+completely fine for interactive search and fatal for a benchmark.
+
+Note the near-miss: two consecutive full runs *had* agreed, which would have let me
+sign off on a reproducibility claim that was not true. The isolation probe over 200
+queries in three processes is what settled it. Verifying across two runs was not
+enough; the failure rate is low enough to hide.
+
+### The fix: exact cosine in the evaluation, ANN in the CLI
+`ExactDenseRetriever` reads the stored vectors out of Chroma once and ranks them by
+exact cosine similarity (a single matmul over the corpus matrix), with ties broken by
+CVE id ascending so the ordering is total and stable.
+
+- `search.py` still uses `collection.query`, so the CLI keeps Chroma's ANN speed and
+  its metadata-filter pushdown.
+- `evaluate.py` uses exact search, so the experiment is reproducible.
+- Metadata filtering in the evaluation still goes through Chroma, via
+  `collection.get(where=...)`, which is a deterministic metadata scan rather than an
+  ANN query. Filter semantics are therefore identical in both paths.
+
+**This is arguably the better measurement anyway.** The hypothesis is about whether
+dense embeddings capture CWE-level similarity better than lexical matching. Routing
+that through an approximate index confounds the embedding model's quality with the
+index's approximation error. Exact search measures the thing the question is about.
+The honest framing is that ANN recall is a separate, legitimate question that this
+experiment does not address.
+
+Cost is negligible at this scale: 17k vectors x 384 dimensions is a matmul that
+finishes faster than the BM25 baseline.
+
+**Verification:** three fresh processes now produce byte-identical `metrics.json`
+(with `generated_at` removed).
+
+**Interview framing:** this is the strongest thing in the project to talk about. The
+lesson is not "HNSW is nondeterministic" but "I claimed reproducibility, then tried
+to break the claim, and it broke." Two runs agreeing was not evidence — the failure
+rate was low enough that a two-run check passed by luck. And the fix improved the
+experiment rather than just patching it.
+
+### Tests
+Four modules, covering what the brief asked for plus query sampling:
+
+- `test_flatten.py` — CWE Primary/Secondary precedence, CVSS scorer precedence,
+  v2-is-not-v3.1, every drop reason, deduplication within and across pages.
+- `test_metrics.py` — hand-computed toy inputs with the arithmetic written out in the
+  docstrings. Notably: Precision@k divides by k rather than by result-list length,
+  MRR@1 ignores a hit at rank 2, and an empty slice reports `n_queries: 0` rather
+  than a score of zero.
+- `test_dupes.py` — includes the real templated-vendor-boilerplate case the detector
+  exists to catch, and pins the threshold as strictly greater-than.
+- `test_sampling.py` — proportional allocation, class-size caps, singleton exclusion,
+  same-seed/different-seed behaviour.
+
+### README scope
+The README documents setup, how to rerun, and the evaluation design. It deliberately
+contains no results, no metric values and no performance claims; its results section
+is a pointer to `results/results.md`. That file and `results/metrics.json` are
+generated by `evaluate.py` on every run, so the numbers cannot drift from the data.

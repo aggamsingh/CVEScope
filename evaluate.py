@@ -25,7 +25,11 @@ from cvescope.config import load_config
 from cvescope.dupes import jaccard, token_set
 from cvescope.index import SEVERITY_LADDER, build_where, get_collection, load_model, quiet_logs
 from cvescope.metrics import evaluate_run
-from cvescope.retrievers import BM25Retriever, DenseRetriever, RandomRetriever
+from cvescope.retrievers import (
+    BM25Retriever,
+    ExactDenseRetriever,
+    RandomRetriever,
+)
 from cvescope.sampling import stratified_query_sample
 
 log = logging.getLogger("evaluate")
@@ -372,7 +376,7 @@ def main() -> None:
     model = load_model(cfg)
 
     retrievers: dict[str, Any] = {
-        "dense": DenseRetriever(collection, model, batch_size=cfg["index"]["batch_size"]),
+        "dense": ExactDenseRetriever(collection, model, batch_size=cfg["index"]["batch_size"]),
         "bm25": BM25Retriever(df["cve_id"].tolist(), df["description"].tolist()),
         "random": RandomRetriever(df["cve_id"].tolist(), seed=seed),
     }
@@ -450,7 +454,7 @@ def main() -> None:
     ablation_positions = [i for i in all_positions if ablation_mask[i]]
     log.info("ablation subset: %d queries at severity >= %s", len(ablation_positions), min_sev)
 
-    filtered = DenseRetriever(
+    filtered = ExactDenseRetriever(
         collection, model, batch_size=cfg["index"]["batch_size"],
         where=build_where(min_severity=min_sev), name="dense_severity_filtered",
     )
