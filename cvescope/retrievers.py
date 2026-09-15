@@ -139,3 +139,58 @@ class ExactDenseRetriever:
                 order = np.lexsort((candidate_ids, -row))[: n + 1]
                 results.append(_strip_self_and_truncate(candidate_ids[order].tolist(), query_id, n))
         return results
+
+
+def reciprocal_rank_fusion(
+    ranked_lists: Sequence[Sequence[str]], k_rrf: int
+) -> list[str]:
+    """Fuse ranked lists by Reciprocal Rank Fusion.
+
+        score(d) = sum over lists of 1 / (k_rrf + rank(d))
+
+    Rank is 1-based and a document absent from a list simply contributes nothing,
+    so no score normalisation is needed. That is the appeal of RRF: dense cosine
+    similarities and BM25 scores are on incomparable scales, and fusing on *rank*
+    sidesteps the calibration problem entirely rather than papering over it with a
+    min-max normalisation that would be sensitive to outliers.
+
+    `k_rrf` damps the contribution of top ranks; the conventional default of 60
+    comes from the original RRF paper and is used untuned here.
+
+    Ties are broken by document id ascending, so the output is a total order and
+    two runs agree.
+    """
+    scores: dict[str, float] = {}
+    for ranked in ranked_lists:
+        for rank, doc_id in enumerate(ranked, start=1):
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k_rrf + rank)
+    return sorted(scores, key=lambda doc_id: (-scores[doc_id], doc_id))
+
+
+class RRFRetriever:
+    """Rank fusion over the dense and lexical retrievers.
+
+    Takes the component retrievers and calls them, rather than being handed their
+    output, so it genuinely satisfies the same contract and cannot silently drift
+    from what those retrievers actually returned. The components have already
+    removed each query's own id, so the fused list inherits that exclusion.
+
+    No tuning and no learned weights: `k_rrf` is the conventional 60 and both
+    components are weighted equally. A tuned hybrid would need its own held-out
+    split to avoid fitting the evaluation set, which is a different experiment.
+    """
+
+    name = "rrf"
+
+    def __init__(self, components: Sequence[Any], k_rrf: int = 60, name: str = "rrf"):
+        self.components = list(components)
+        self.k_rrf = k_rrf
+        self.name = name
+
+    def retrieve(self, query_ids: Sequence[str], query_texts: Sequence[str], n: int) -> list[list[str]]:
+        per_component = [c.retrieve(query_ids, query_texts, n) for c in self.components]
+        fused: list[list[str]] = []
+        for i in range(len(query_ids)):
+            lists = [component[i] for component in per_component]
+            fused.append(reciprocal_rank_fusion(lists, self.k_rrf)[:n])
+        return fused

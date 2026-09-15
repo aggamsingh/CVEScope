@@ -29,6 +29,7 @@ from cvescope.retrievers import (
     BM25Retriever,
     ExactDenseRetriever,
     RandomRetriever,
+    RRFRetriever,
 )
 from cvescope.sampling import stratified_query_sample
 from cvescope.significance import compare_retrievers
@@ -43,11 +44,14 @@ RELEVANCE_LOW_OVERLAP = "same_cwe_low_overlap"
 # Which retriever pairs get a significance test, per slice. The pair-level strict
 # mismatch slice is deliberately absent: it does not rank retrievers, so attaching
 # a p-value to it would imply a comparison it cannot support.
+RETRIEVER_PAIRS = [("dense", "bm25"), ("rrf", "dense"), ("rrf", "bm25")]
 SIGNIFICANCE_PAIRS: dict[str, list[tuple[str, str]]] = {
-    "overall": [("dense", "bm25")],
-    "lexical_mismatch_queries": [("dense", "bm25")],
-    "head_cwes": [("dense", "bm25")],
-    "tail_cwes": [("dense", "bm25")],
+    "overall": RETRIEVER_PAIRS,
+    "lexical_mismatch_queries": RETRIEVER_PAIRS,
+    "head_cwes": RETRIEVER_PAIRS,
+    "tail_cwes": RETRIEVER_PAIRS,
+    # the ablation isolates the severity filter on the dense retriever; rrf is not
+    # part of that question
     "ablation_severity_filter": [("dense", "dense_severity_filtered")],
 }
 
@@ -505,9 +509,15 @@ def main() -> None:
         raise SystemExit("index is empty - run `python build_index.py` first")
     model = load_model(cfg)
 
+    dense = ExactDenseRetriever(collection, model, batch_size=cfg["index"]["batch_size"])
+    bm25 = BM25Retriever(df["cve_id"].tolist(), df["description"].tolist())
     retrievers: dict[str, Any] = {
-        "dense": ExactDenseRetriever(collection, model, batch_size=cfg["index"]["batch_size"]),
-        "bm25": BM25Retriever(df["cve_id"].tolist(), df["description"].tolist()),
+        "dense": dense,
+        "bm25": bm25,
+        # rrf calls its components rather than being handed their output, so it
+        # cannot drift from what they actually returned. It costs one extra pass
+        # over each component.
+        "rrf": RRFRetriever([dense, bm25], k_rrf=ev["k_rrf"]),
         "random": RandomRetriever(df["cve_id"].tolist(), seed=seed),
     }
 
@@ -698,6 +708,7 @@ def main() -> None:
             "min_cwe_support": ev["min_cwe_support"],
             "head_cwe_count": ev["head_cwe_count"],
             "severity_filter_ablation": min_sev,
+            "k_rrf": ev["k_rrf"],
             "n_bootstrap": ev["n_bootstrap"],
             "ci_level": ev["ci_level"],
         },

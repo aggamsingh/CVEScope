@@ -52,3 +52,8 @@ eval:
   # Paired bootstrap significance testing. Seeded from the top-level `seed`.
   n_bootstrap: 10000
   ci_level: 0.95
+
+  # Reciprocal Rank Fusion damping constant. 60 is the value from the original
+  # RRF paper and is deliberately left untuned -- tuning it against this
+  # evaluation set would fit the thing being measured.
+  k_rrf: 60
