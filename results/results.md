@@ -1,6 +1,6 @@
 # CVEScope evaluation results
 
-Generated 2026-09-15T20:58:41.516403+00:00 | seed 42 | model `sentence-transformers/all-MiniLM-L6-v2`
+Generated 2026-09-15T21:14:47.643934+00:00 | seed 42 | model `sentence-transformers/all-MiniLM-L6-v2`
 
 > Regenerate with `python evaluate.py`. Every number below is computed at runtime.
 

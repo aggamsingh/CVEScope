@@ -126,6 +126,7 @@ requests `n + 1` candidates and strips the query's own id before scoring.
 |---|---|
 | `dense` | MiniLM embeddings, exact cosine over the vectors stored in Chroma |
 | `bm25` | Okapi BM25 (`rank_bm25`) over the same tokenisation used everywhere else |
+| `rrf` | Reciprocal Rank Fusion of `dense` and `bm25` |
 | `random` | seeded uniform sampling — the chance floor |
 
 The evaluation ranks by **exact** cosine rather than calling Chroma's HNSW search.
@@ -136,6 +137,14 @@ matters and exactness does not. Metadata filtering in the evaluation still goes
 through Chroma (`collection.get(where=...)`, a deterministic metadata scan), so the
 filter semantics are identical in both paths. A side benefit: exact search measures
 the embedding model rather than confounding it with the index's approximation error.
+
+`rrf` fuses on *rank*, not score: cosine similarities and BM25 scores are on
+incomparable scales, and rank fusion avoids a normalisation step that would itself
+become part of the result. Its damping constant `k_rrf` is the conventional 60 and is
+deliberately untuned, since fitting it against the evaluation set would make the
+comparison against its own components unfair. It calls its components rather than
+being handed their output, so it inherits their self-exclusion and cannot drift from
+what they actually return.
 
 The random baseline is not a strawman. CWE frequency is skewed, so guessing scores
 above zero; without that floor there is no way to tell whether a given Precision@10
@@ -172,6 +181,25 @@ excluded. In the excluded variant such candidates are removed from the ranked li
 **Head vs tail.** Metrics for queries in the `head_cwe_count` most frequent CWEs
 versus all others.
 
+**Significance.** Every retriever comparison carries a paired bootstrap confidence
+interval and a two-sided p-value. Queries are resampled with replacement and the same
+resampled indices are used for both retrievers, so the comparison is paired -- the two
+systems answered the same queries, and treating that shared query-difficulty variance
+as noise would widen the intervals for no reason. A bootstrap is used rather than a
+t-test because the per-query differences are not remotely normal: Precision@1 is
+binary, MRR is a discrete ladder, and Recall@k is heavily right-skewed. Intervals
+straddling zero are marked *not distinguishable*.
+
+p-values are **unadjusted**, which the report states in its caption. The comparisons
+are different views of one experiment rather than independent hypotheses, and a
+family-wise correction over that many overlapping views would read as a stronger
+negative claim than the data supports. `DECISIONS.md` records the full reasoning;
+every p-value is in `metrics.json` for anyone who prefers to apply their own
+correction.
+
+The pair-level strict mismatch slice is excluded from significance testing, since it
+does not rank retrievers.
+
 **Ablation.** Dense retrieval with and without `cvss_v31_severity >= HIGH` pushed
 into Chroma. Relevance is CWE equality, which severity does not determine, so the
 filter can only shrink the reachable pool. The report also prints the mean fraction
@@ -205,7 +233,8 @@ python -c "import json; a=json.load(open('run_a.json')); b=json.load(open('resul
 
 All tunables live in [`config.yaml`](config.yaml): model name, k values, sample size,
 seed, near-duplicate threshold, head-CWE count, minimum CWE support, batch sizes,
-rate limits and the ablation severity. Any script accepts `--config` to point at an
+rate limits, the ablation severity, the bootstrap replicate count and confidence
+level, and the RRF damping constant. Any script accepts `--config` to point at an
 alternative file.
 
 ---
@@ -218,7 +247,10 @@ python -m pytest
 
 Covers the flattening rules (CWE/CVSS precedence, drop reasons, deduplication), the
 metric functions against hand-computed toy inputs, the near-duplicate detector
-including the boilerplate case it exists to catch, and query-set construction.
+including the boilerplate case it exists to catch, query-set construction, the paired
+bootstrap (an obvious-margin case and a degenerate identical-input case), the
+equivalence of the per-query refactor with the original aggregation, and the RRF
+scoring function on hand-worked examples.
 
 ---
 
@@ -235,7 +267,8 @@ cvescope/
   nvd.py               NVD API client: pagination, caching, backoff
   flatten.py           record -> row parsing (no I/O, so it is testable)
   index.py             Chroma collection, filters, embedding helpers
-  retrievers.py        dense / bm25 / random behind one interface
+  retrievers.py        dense / bm25 / rrf / random behind one interface
+  significance.py      paired bootstrap confidence intervals and p-values
   sampling.py          stratified query-set construction
   metrics.py           precision@k, recall@k, MRR
   dupes.py             tokenisation + Jaccard near-duplicate detection
