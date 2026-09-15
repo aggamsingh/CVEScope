@@ -1,6 +1,6 @@
 # CVEScope evaluation results
 
-Generated 2026-09-15T19:30:56.825758+00:00 | seed 42 | model `sentence-transformers/all-MiniLM-L6-v2`
+Generated 2026-09-15T19:51:44.601512+00:00 | seed 42 | model `sentence-transformers/all-MiniLM-L6-v2`
 
 > Regenerate with `python evaluate.py`. Every number below is computed at runtime.
 
@@ -38,6 +38,18 @@ Most frequent primary CWEs:
 | CWE-125 | 501 |
 | CWE-863 | 483 |
 | CWE-200 | 460 |
+
+CWE frequency distribution (the skew the metrics sit on top of):
+
+| records per CWE | CWE classes | records |
+|---|---|---|
+| 500+ | 8 | 6078 |
+| 100-499 | 28 | 6912 |
+| 10-99 | 108 | 3400 |
+| 2-9 | 162 | 710 |
+| 1 (singleton) | 108 | 108 |
+
+The full per-CWE distribution is in `metrics.json` under `corpus.primary_cwe_distribution`.
 
 ## Query set
 

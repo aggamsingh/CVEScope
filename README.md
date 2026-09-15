@@ -192,9 +192,12 @@ mistaken for a retrieval failure.
 - Two runs on the same cache produce identical metrics. Verify with:
 
 ```bash
-python evaluate.py && cp results/metrics.json /tmp/a.json
-python evaluate.py && python -c "import json; a=json.load(open('/tmp/a.json')); b=json.load(open('results/metrics.json')); [d.pop('generated_at') for d in (a,b)]; print('identical' if a==b else 'DIFFERS')"
+python evaluate.py && cp results/metrics.json run_a.json
+python evaluate.py
+python -c "import json; a=json.load(open('run_a.json')); b=json.load(open('results/metrics.json')); [d.pop('generated_at') for d in (a, b)]; print('identical' if a == b else 'DIFFERS')"
 ```
+
+`generated_at` is the only field expected to differ between runs.
 
 ---
 

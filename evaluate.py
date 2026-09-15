@@ -164,6 +164,29 @@ def score_slice(
 # reporting
 # --------------------------------------------------------------------------
 
+
+def cwe_support_buckets(counts) -> dict[str, dict[str, int]]:
+    """Summarise the CWE frequency distribution by support band.
+
+    The head/tail metric split is a two-way cut of this distribution; printing the
+    bands makes it visible how long the tail actually is.
+    """
+    bands = [
+        ("500+", 500, None),
+        ("100-499", 100, 499),
+        ("10-99", 10, 99),
+        ("2-9", 2, 9),
+        ("1 (singleton)", 1, 1),
+    ]
+    out: dict[str, dict[str, int]] = {}
+    for label, low, high in bands:
+        selected = counts[counts >= low] if high is None else counts[
+            (counts >= low) & (counts <= high)
+        ]
+        out[label] = {"cwe_classes": int(len(selected)), "records": int(selected.sum())}
+    return out
+
+
 def metric_table(block: dict[str, dict[str, float]], k_values: Sequence[int]) -> str:
     """Markdown table: one row per retriever, one column per metric."""
     columns = [m + "@" + str(k) for k in k_values for m in ("precision", "recall", "mrr")]
@@ -225,6 +248,17 @@ def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
     for cwe, count in c["head_cwes"].items():
         add("| {} | {} |".format(cwe, count))
     add("")
+    if c.get("cwe_support_buckets"):
+        add("CWE frequency distribution (the skew the metrics sit on top of):")
+        add("")
+        add("| records per CWE | CWE classes | records |")
+        add("|---|---|---|")
+        for label, band in c["cwe_support_buckets"].items():
+            add("| {} | {} | {} |".format(label, band["cwe_classes"], band["records"]))
+        add("")
+        add("The full per-CWE distribution is in `metrics.json` under "
+            "`corpus.primary_cwe_distribution`.")
+        add("")
 
     add("## Query set")
     add("")
@@ -539,6 +573,11 @@ def main() -> None:
             "head_cwe_share": float(
                 corpus_cwe_counts.head(ev["head_cwe_count"]).sum() / len(df)
             ),
+            # full distribution, so the skew the metrics sit on top of is auditable
+            "primary_cwe_distribution": {
+                str(c): int(n) for c, n in corpus_cwe_counts.items()
+            },
+            "cwe_support_buckets": cwe_support_buckets(corpus_cwe_counts),
             "severity_distribution": df["cvss_v31_severity"].fillna("UNKNOWN")
             .value_counts().to_dict(),
             "published_range": [str(df["published_date"].min()), str(df["published_date"].max())],
