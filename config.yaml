@@ -48,3 +48,7 @@ eval:
   # corpus records to contribute a query (so a relevant target can exist)
   min_cwe_support: 2
   severity_filter_ablation: HIGH
+
+  # Paired bootstrap significance testing. Seeded from the top-level `seed`.
+  n_bootstrap: 10000
+  ci_level: 0.95

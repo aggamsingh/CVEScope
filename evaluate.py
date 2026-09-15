@@ -31,11 +31,25 @@ from cvescope.retrievers import (
     RandomRetriever,
 )
 from cvescope.sampling import stratified_query_sample
+from cvescope.significance import compare_retrievers
 
 log = logging.getLogger("evaluate")
 
+NEWLINE = chr(10)
+
 RELEVANCE_SAME_CWE = "same_cwe"
 RELEVANCE_LOW_OVERLAP = "same_cwe_low_overlap"
+
+# Which retriever pairs get a significance test, per slice. The pair-level strict
+# mismatch slice is deliberately absent: it does not rank retrievers, so attaching
+# a p-value to it would imply a comparison it cannot support.
+SIGNIFICANCE_PAIRS: dict[str, list[tuple[str, str]]] = {
+    "overall": [("dense", "bm25")],
+    "lexical_mismatch_queries": [("dense", "bm25")],
+    "head_cwes": [("dense", "bm25")],
+    "tail_cwes": [("dense", "bm25")],
+    "ablation_severity_filter": [("dense", "dense_severity_filtered")],
+}
 
 
 # --------------------------------------------------------------------------
@@ -217,6 +231,34 @@ def metric_table(block: dict[str, dict[str, float]], k_values: Sequence[int]) ->
     return "\n".join(lines)
 
 
+
+def significance_table(comparisons: dict[str, dict], k_values: Sequence[int]) -> str:
+    """Delta, confidence interval and p-value for each retriever pair in a slice."""
+    metrics = [m + "@" + str(k) for k in k_values for m in ("precision", "recall", "mrr")]
+    lines = [
+        "| comparison | metric | delta | CI | p | verdict |",
+        "|---|---|---|---|---|---|",
+    ]
+    for pair_name, per_metric in comparisons.items():
+        label = pair_name.replace("_vs_", " vs ")
+        for metric in metrics:
+            r = per_metric.get(metric)
+            if not r or r.get("n_queries", 0) == 0:
+                continue
+            verdict = "**{}**".format(
+                "favours " + (label.split(" vs ")[0] if r["delta"] > 0 else label.split(" vs ")[1])
+            ) if r["distinguishable"] else "not distinguishable"
+            lines.append(
+                "| {} | {} | {:+.5f} | [{:+.5f}, {:+.5f}] | {:.4f} | {} |".format(
+                    label, metric, r["delta"], r["ci_low"], r["ci_high"],
+                    r["p_value"], verdict,
+                )
+            )
+    if len(lines) == 2:
+        return ""
+    return NEWLINE.join(lines)
+
+
 def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
     """All figures come from `payload`; this function contains no literal results."""
     c = payload["corpus"]
@@ -313,6 +355,30 @@ def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
         add("| {} | {} |".format(name, count))
     add("")
 
+    sig = payload["significance"]
+    add("## Significance testing")
+    add("")
+    add("Each slice table is followed by a comparison table giving the observed delta "
+        "between two retrievers, a {:.0%} confidence interval on that delta, and a "
+        "two-sided p-value.".format(sig["ci_level"]))
+    add("")
+    add("Method: **{}**, {} replicates, seed {}. Queries are resampled with "
+        "replacement and the same resampled query indices are used for both "
+        "retrievers, so the comparison is paired. An interval that straddles zero is "
+        "marked *not distinguishable* -- the sign of the delta is unresolved at this "
+        "sample size.".format(sig["method"], sig["n_bootstrap"], sig["seed"]))
+    add("")
+    add("**p-values are {}.** Many comparisons are reported (each slice x each "
+        "metric x each k), and they are different views of one experiment rather than "
+        "independent hypotheses. Read any single p-value near the threshold as "
+        "suggestive rather than conclusive. `DECISIONS.md` records the reasoning."
+        .format(sig["multiple_comparison_correction"]))
+    add("")
+    add("The pair-level strict mismatch slice has no comparison table: it does not "
+        "rank retrievers, so a p-value there would imply a comparison it cannot "
+        "support.")
+    add("")
+
     sections = [
         ("Overall", "overall",
          "All queries. A retrieved CVE is relevant iff its primary CWE equals the query's."),
@@ -346,6 +412,13 @@ def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
             add("")
             add(metric_table(r[key][variant], k_values))
             add("")
+            table = significance_table(
+                payload["significance"]["comparisons"].get(key, {}).get(variant, {}),
+                k_values,
+            )
+            if table:
+                add(table)
+                add("")
 
     ab = r["ablation_severity_filter"]
     add("## Ablation: dense retrieval with and without severity metadata filtering")
@@ -366,6 +439,14 @@ def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
         add("")
         add(metric_table(ab[variant], k_values))
         add("")
+        table = significance_table(
+            payload["significance"]["comparisons"]
+            .get("ablation_severity_filter", {}).get(variant, {}),
+            k_values,
+        )
+        if table:
+            add(table)
+            add("")
 
     add("## How to read these tables")
     add("")
@@ -554,6 +635,34 @@ def main() -> None:
         ),
     }
 
+    # ---------------- significance ----------------
+    log.info("paired bootstrap: %d replicates per comparison", ev["n_bootstrap"])
+    significance: dict[str, Any] = {}
+    for slice_key, pairs in SIGNIFICANCE_PAIRS.items():
+        for variant in ("duplicates_included", "duplicates_excluded"):
+            store = per_query_store.get((slice_key, variant))
+            if not store:
+                continue
+            for name_a, name_b in pairs:
+                if name_a not in store or name_b not in store:
+                    continue
+                (scores_a, included_a) = store[name_a]
+                (scores_b, included_b) = store[name_b]
+                # pairing is only valid if both retrievers were scored on exactly
+                # the same queries in the same order; assert rather than assume
+                if included_a != included_b:
+                    raise RuntimeError(
+                        f"cannot pair {name_a} vs {name_b} on {slice_key}/{variant}: "
+                        f"scored {len(included_a)} and {len(included_b)} queries"
+                    )
+                result = compare_retrievers(
+                    scores_a, scores_b, ev["n_bootstrap"], ev["ci_level"], seed
+                )
+                if result:
+                    significance.setdefault(slice_key, {}).setdefault(variant, {})[
+                        f"{name_a}_vs_{name_b}"
+                    ] = result
+
     # ---------------- duplicate prevalence ----------------
     dup_pairs = int(sum(int((p > dup_threshold).sum()) for p in profiles_ordered))
     dup_stats: dict[str, Any] = {
@@ -589,6 +698,8 @@ def main() -> None:
             "min_cwe_support": ev["min_cwe_support"],
             "head_cwe_count": ev["head_cwe_count"],
             "severity_filter_ablation": min_sev,
+            "n_bootstrap": ev["n_bootstrap"],
+            "ci_level": ev["ci_level"],
         },
         "corpus": {
             "records": int(len(df)),
@@ -609,6 +720,14 @@ def main() -> None:
         "query_set": query_stats,
         "near_duplicates": dup_stats,
         "results": results,
+        "significance": {
+            "method": "paired bootstrap over queries, percentile CI",
+            "n_bootstrap": ev["n_bootstrap"],
+            "ci_level": ev["ci_level"],
+            "seed": seed,
+            "multiple_comparison_correction": "none (unadjusted)",
+            "comparisons": significance,
+        },
     }
 
     stats_path = cfg["paths"]["parquet"].with_name("corpus_stats.json")
