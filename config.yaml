@@ -1,0 +1,49 @@
+# CVEScope configuration. Every tunable lives here; nothing is hardcoded in code.
+
+seed: 42
+
+paths:
+  raw_dir: data/raw            # cached NVD API pages (never re-fetched)
+  parquet: data/cves.parquet   # flattened corpus
+  chroma_dir: data/chroma      # persistent ChromaDB
+  results_dir: results
+
+ingest:
+  api_url: https://services.nvd.nist.gov/rest/json/cves/2.0
+  results_per_page: 2000
+  target_records: 20000
+  # Where to start in NVD's (ascending CVE-ID) result set:
+  #   "recent" -> newest target_records  |  "oldest" -> startIndex 0  |  <int> -> exact
+  # Old CVEs are overwhelmingly labelled NVD-CWE-Other, so "oldest" yields an
+  # unusably small labelled corpus. The resolved value is pinned in
+  # data/raw/manifest.json so reruns are reproducible as NVD grows.
+  start_index: recent
+  # NVD allows 5 req / 30s without an API key, 50 / 30s with one.
+  # Set NVD_API_KEY in the environment to use the faster budget.
+  delay_seconds_no_key: 6.5
+  delay_seconds_with_key: 0.8
+  max_retries: 5
+  backoff_base_seconds: 4.0
+  timeout_seconds: 60
+  # primary_cwe values that carry no weakness signal -> record is dropped
+  drop_cwe_values:
+    - NVD-CWE-noinfo
+    - NVD-CWE-Other
+
+index:
+  collection_name: cve_descriptions
+  model_name: sentence-transformers/all-MiniLM-L6-v2
+  batch_size: 256
+  distance: cosine
+
+eval:
+  sample_size: 500
+  k_values: [1, 5, 10]
+  # retrieval depth must cover max(k) plus the self-hit that gets filtered out
+  retrieve_n: 20
+  duplicate_jaccard_threshold: 0.8
+  head_cwe_count: 10
+  # queries are stratified across CWE classes; a CWE needs at least this many
+  # corpus records to contribute a query (so a relevant target can exist)
+  min_cwe_support: 2
+  severity_filter_ablation: HIGH
