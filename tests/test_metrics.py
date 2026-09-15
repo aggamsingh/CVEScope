@@ -5,10 +5,13 @@ by re-implementing the function under test.
 """
 from __future__ import annotations
 
+from statistics import mean
+
 import pytest
 
 from cvescope.metrics import (
     evaluate_run,
+    per_query_scores,
     precision_at_k,
     recall_at_k,
     reciprocal_rank,
@@ -124,3 +127,77 @@ class TestEvaluateRun:
     def test_length_mismatch_is_an_error(self):
         with pytest.raises(ValueError):
             evaluate_run([[True]], [1, 2], k_values=[1])
+
+
+class TestPerQueryScores:
+    """The per-query refactor must not move any macro value."""
+
+    VECTORS = [
+        [True, False, False, True, False],
+        [False, False, True, False, False],
+        [False, False, False, False, False],
+        [True, True, False, False, False],
+    ]
+    TOTALS = [3, 5, 2, 9]
+    K_VALUES = [1, 5]
+
+    def test_one_score_per_query_per_metric(self):
+        scores = per_query_scores(self.VECTORS, self.TOTALS, self.K_VALUES)
+        assert set(scores) == {
+            "precision@1", "recall@1", "mrr@1", "precision@5", "recall@5", "mrr@5",
+        }
+        for values in scores.values():
+            assert len(values) == len(self.VECTORS)
+
+    def test_macro_is_exactly_the_mean_of_the_per_query_scores(self):
+        macro = evaluate_run(self.VECTORS, self.TOTALS, self.K_VALUES)
+        scores = per_query_scores(self.VECTORS, self.TOTALS, self.K_VALUES)
+        for metric, values in scores.items():
+            assert macro[metric] == pytest.approx(sum(values) / len(values))
+
+    def test_macro_matches_direct_aggregation(self):
+        """Equivalence assertion: the refactor must reproduce the original formula.
+
+        The original implementation aggregated internally as
+        `mean(precision_at_k(r, k) for r in vectors)`. Recomputing that here from
+        the primitives and comparing pins the refactor against a drift.
+        """
+        macro = evaluate_run(self.VECTORS, self.TOTALS, self.K_VALUES)
+        for k in self.K_VALUES:
+            expected_p = mean(precision_at_k(r, k) for r in self.VECTORS)
+            expected_r = mean(
+                recall_at_k(r, k, n) for r, n in zip(self.VECTORS, self.TOTALS)
+            )
+            expected_m = mean(reciprocal_rank(r, k) for r in self.VECTORS)
+            assert macro[f"precision@{k}"] == expected_p
+            assert macro[f"recall@{k}"] == expected_r
+            assert macro[f"mrr@{k}"] == expected_m
+
+    def test_order_is_preserved_so_retrievers_can_be_paired(self):
+        """Query order must survive, or the paired bootstrap pairs wrong queries."""
+        scores = per_query_scores(self.VECTORS, self.TOTALS, self.K_VALUES)
+        # query 0 has a hit at rank 1, query 1 does not
+        assert scores["precision@1"][0] == 1.0
+        assert scores["precision@1"][1] == 0.0
+        assert scores["precision@1"][2] == 0.0
+        assert scores["precision@1"][3] == 1.0
+
+    def test_hand_computed_per_query_values(self):
+        """Query 1 has its only hit at rank 3, of 5 relevant in the corpus.
+
+        P@5 = 1/5, R@5 = 1/5, MRR@5 = 1/3
+        """
+        scores = per_query_scores(self.VECTORS, self.TOTALS, [5])
+        assert scores["precision@5"][1] == pytest.approx(0.2)
+        assert scores["recall@5"][1] == pytest.approx(0.2)
+        assert scores["mrr@5"][1] == pytest.approx(1 / 3)
+
+    def test_empty_input(self):
+        assert per_query_scores([], [], [1, 5]) == {
+            "precision@1": [], "recall@1": [], "mrr@1": [],
+            "precision@5": [], "recall@5": [], "mrr@5": [],
+        }
+
+    def test_length_mismatch_is_an_error(self):
+        with pytest.raises(ValueError):
+            per_query_scores([[True]], [1, 2], [1])

@@ -57,16 +57,39 @@ def evaluate_run(
     "n_queries". An empty query set yields an empty dict rather than a fake zero,
     so a slice with no queries cannot be mistaken for a slice that scored zero.
     """
-    if len(relevance_vectors) != len(total_relevant):
-        raise ValueError("relevance_vectors and total_relevant must be the same length")
+    scores = per_query_scores(relevance_vectors, total_relevant, k_values)
     if not relevance_vectors:
         return {"n_queries": 0}
-
     out: dict[str, float] = {"n_queries": len(relevance_vectors)}
-    for k in k_values:
-        out[f"precision@{k}"] = mean(precision_at_k(r, k) for r in relevance_vectors)
-        out[f"recall@{k}"] = mean(
-            recall_at_k(r, k, n) for r, n in zip(relevance_vectors, total_relevant)
-        )
-        out[f"mrr@{k}"] = mean(reciprocal_rank(r, k) for r in relevance_vectors)
+    for metric, values in scores.items():
+        out[metric] = mean(values)
     return out
+
+
+def per_query_scores(
+    relevance_vectors: Sequence[Sequence[bool]],
+    total_relevant: Sequence[int],
+    k_values: Sequence[int],
+) -> dict[str, list[float]]:
+    """The same metrics, but one value per query instead of one mean.
+
+    `evaluate_run` is the mean of exactly these lists, so macro values are
+    unchanged by construction. The per-query vectors are what the paired
+    bootstrap resamples: significance testing needs to know which *queries*
+    a retriever won, not just the average margin.
+
+    Returns {"precision@1": [q0, q1, ...], ...}; every list has one entry per
+    query, in the order the queries were supplied, so two retrievers scored over
+    the same slice are positionally aligned and can be paired.
+    """
+    if len(relevance_vectors) != len(total_relevant):
+        raise ValueError("relevance_vectors and total_relevant must be the same length")
+
+    scores: dict[str, list[float]] = {}
+    for k in k_values:
+        scores[f"precision@{k}"] = [precision_at_k(r, k) for r in relevance_vectors]
+        scores[f"recall@{k}"] = [
+            recall_at_k(r, k, n) for r, n in zip(relevance_vectors, total_relevant)
+        ]
+        scores[f"mrr@{k}"] = [reciprocal_rank(r, k) for r in relevance_vectors]
+    return scores

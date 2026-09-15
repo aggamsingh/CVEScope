@@ -24,7 +24,7 @@ from tqdm import tqdm
 from cvescope.config import load_config
 from cvescope.dupes import jaccard, token_set
 from cvescope.index import SEVERITY_LADDER, build_where, get_collection, load_model, quiet_logs
-from cvescope.metrics import evaluate_run
+from cvescope.metrics import evaluate_run, per_query_scores
 from cvescope.retrievers import (
     BM25Retriever,
     ExactDenseRetriever,
@@ -143,9 +143,19 @@ def score_slice(
     dup_threshold: float,
     low_overlap_threshold: float,
 ) -> dict[str, float]:
-    """Metrics for one retriever over one subset of queries."""
+    """Metrics for one retriever over one subset of queries.
+
+    Returns (macro metrics, per-query scores, query positions actually scored).
+    The third element matters for the paired bootstrap: whether a query is scored
+    depends only on its relevant-target count, which is a property of the query
+    and the slice definition rather than of the retriever, so two retrievers over
+    the same slice return the same positions in the same order and their
+    per-query vectors line up elementwise. The bootstrap asserts that rather than
+    trusting it.
+    """
     vectors: list[list[bool]] = []
     totals: list[int] = []
+    included: list[int] = []
     for i in query_positions:
         vector, total = relevance_for_query(
             same_flags[i], overlaps[i], profiles_ordered[i],
@@ -157,7 +167,12 @@ def score_slice(
             continue
         vectors.append(vector)
         totals.append(total)
-    return evaluate_run(vectors, totals, k_values)
+        included.append(i)
+    return (
+        evaluate_run(vectors, totals, k_values),
+        per_query_scores(vectors, totals, k_values),
+        included,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -429,15 +444,22 @@ def main() -> None:
     head_positions = [i for i in all_positions if is_head[i]]
     tail_positions = [i for i in all_positions if not is_head[i]]
 
-    def block(positions, relevance_mode, exclude_duplicates, names=None):
+    # (slice_key, variant) -> {retriever: (per-query scores, scored query positions)}
+    per_query_store: dict[tuple[str, str], dict[str, tuple[dict, list[int]]]] = {}
+
+    def block(slice_key, variant, positions, relevance_mode, exclude_duplicates, names=None):
         names = names or list(retrievers)
-        return {
-            name: score_slice(
+        macro: dict[str, dict] = {}
+        store: dict[str, tuple[dict, list[int]]] = {}
+        for name in names:
+            metrics, per_query, included = score_slice(
                 positions, facts[name][0], facts[name][1], profiles_ordered, k_values,
                 relevance_mode, exclude_duplicates, dup_threshold, low_overlap_threshold,
             )
-            for name in names
-        }
+            macro[name] = metrics
+            store[name] = (per_query, included)
+        per_query_store[(slice_key, variant)] = store
+        return macro
 
     # Queries whose relevant targets are, on average, worded least like them.
     # This is the slice that can actually discriminate between retrievers -- see
@@ -458,26 +480,26 @@ def main() -> None:
 
     results: dict[str, Any] = {
         "overall": {
-            "duplicates_included": block(all_positions, RELEVANCE_SAME_CWE, False),
-            "duplicates_excluded": block(all_positions, RELEVANCE_SAME_CWE, True),
+            "duplicates_included": block("overall", "duplicates_included", all_positions, RELEVANCE_SAME_CWE, False),
+            "duplicates_excluded": block("overall", "duplicates_excluded", all_positions, RELEVANCE_SAME_CWE, True),
         },
         "lexical_mismatch_queries": {
             "mean_overlap_threshold": hard_query_threshold,
-            "duplicates_included": block(hard_query_positions, RELEVANCE_SAME_CWE, False),
-            "duplicates_excluded": block(hard_query_positions, RELEVANCE_SAME_CWE, True),
+            "duplicates_included": block("lexical_mismatch_queries", "duplicates_included", hard_query_positions, RELEVANCE_SAME_CWE, False),
+            "duplicates_excluded": block("lexical_mismatch_queries", "duplicates_excluded", hard_query_positions, RELEVANCE_SAME_CWE, True),
         },
         "lexical_mismatch_pairs": {
             "overlap_threshold": low_overlap_threshold,
-            "duplicates_included": block(all_positions, RELEVANCE_LOW_OVERLAP, False),
-            "duplicates_excluded": block(all_positions, RELEVANCE_LOW_OVERLAP, True),
+            "duplicates_included": block("lexical_mismatch_pairs", "duplicates_included", all_positions, RELEVANCE_LOW_OVERLAP, False),
+            "duplicates_excluded": block("lexical_mismatch_pairs", "duplicates_excluded", all_positions, RELEVANCE_LOW_OVERLAP, True),
         },
         "head_cwes": {
-            "duplicates_included": block(head_positions, RELEVANCE_SAME_CWE, False),
-            "duplicates_excluded": block(head_positions, RELEVANCE_SAME_CWE, True),
+            "duplicates_included": block("head_cwes", "duplicates_included", head_positions, RELEVANCE_SAME_CWE, False),
+            "duplicates_excluded": block("head_cwes", "duplicates_excluded", head_positions, RELEVANCE_SAME_CWE, True),
         },
         "tail_cwes": {
-            "duplicates_included": block(tail_positions, RELEVANCE_SAME_CWE, False),
-            "duplicates_excluded": block(tail_positions, RELEVANCE_SAME_CWE, True),
+            "duplicates_included": block("tail_cwes", "duplicates_included", tail_positions, RELEVANCE_SAME_CWE, False),
+            "duplicates_excluded": block("tail_cwes", "duplicates_excluded", tail_positions, RELEVANCE_SAME_CWE, True),
         },
     }
 
@@ -523,9 +545,11 @@ def main() -> None:
         "queries_in_subset": len(ablation_positions),
         "mean_reachable_relevant_fraction": float(np.mean(reachable)) if reachable else 0.0,
         "duplicates_included": block(
+            "ablation_severity_filter", "duplicates_included",
             ablation_positions, RELEVANCE_SAME_CWE, False, ["dense", "dense_severity_filtered"]
         ),
         "duplicates_excluded": block(
+            "ablation_severity_filter", "duplicates_excluded",
             ablation_positions, RELEVANCE_SAME_CWE, True, ["dense", "dense_severity_filtered"]
         ),
     }
