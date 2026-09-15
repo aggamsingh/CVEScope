@@ -194,3 +194,105 @@ whose descriptions are near-identical boilerplate ("Use after free in {Browser, 
 Views} in Google Chrome prior to ..."). Retrieving those is trivially easy and they
 would inflate the dense retriever's score without demonstrating any semantic ability.
 This is precisely what the near-duplicate control in Stage 3 exists to measure.
+
+---
+
+## Stage 3 — Evaluation harness
+
+No metric values appear in this file. All figures live in `results/results.md`,
+regenerated from the data by `evaluate.py`.
+
+### Query sampling: proportional allocation, largest remainder
+"Stratified across CWE classes" can mean two very different things. Sampling
+*uniformly* across classes would over-represent rare CWEs and make the head/tail
+comparison circular. I used **proportional allocation**: each eligible CWE's quota is
+`500 * n_c / N`, floored, with leftover seats handed out by largest fractional
+remainder (ties broken by CWE name, so it is deterministic). The query set therefore
+mirrors the corpus distribution, and the head/tail slice measures something real.
+
+Classes below `min_cwe_support` (default 2) are excluded — a singleton CWE's only
+member is the query itself, so no relevant document is reachable and every retriever
+would score a forced zero.
+
+### The query is excluded from its own results
+A CVE is always its own nearest neighbour. Every retriever asks for `n + 1`
+candidates and strips the query id, so Precision@1 measures retrieval rather than
+the index's ability to find a document it was just given.
+
+### Why a random baseline is not a strawman
+CWE frequency is heavily skewed — the head-10 classes are a large share of the
+corpus. Drawing uniformly at random therefore scores measurably above zero. Without
+that floor printed next to the real systems there is no way to tell whether a given
+Precision@10 reflects retrieval skill or just the shape of the label distribution.
+
+### Recall@k has a low ceiling, by construction
+`total_relevant` is the count of same-CWE records in the whole corpus, not in the
+result list. For a CWE with hundreds of members, Recall@10 cannot exceed a few
+percent. I kept the true denominator rather than the common `min(R, k)` fudge: the
+ceiling is identical for all three retrievers, so comparisons stay valid, and the
+honest number makes it obvious that this is a *ranking* experiment, not a
+*coverage* one.
+
+### Near-duplicate control
+Vendors publish in templated batches — Chrome's "Use after free in {component} in
+Google Chrome prior to X" is the clearest case. Retrieving those is trivial and says
+nothing about semantic ability.
+
+Control: a candidate whose Jaccard token overlap with the query exceeds the threshold
+(config, default 0.8) is a near-duplicate. In the `duplicates_excluded` variant such
+candidates are removed from the ranked list *and* from the recall denominator, so
+precision and recall stay mutually consistent — removing a document from the
+numerator's reach while leaving it in the denominator would understate recall.
+
+**This control earned its place.** The two variants do not merely shift the numbers,
+they change which retriever leads on the overall table. BM25 retrieves noticeably
+more near-duplicates than the dense retriever, which flatters it when duplicates are
+counted. Reporting only the duplicates-included view would have supported a
+different conclusion than the data actually justifies. See `results/results.md`.
+
+### The lexical-mismatch slice: I built the wrong one first
+My first implementation defined relevance pair-wise: a retrieved CVE counted only if
+it shared the query's CWE **and** its token overlap with the query fell in the bottom
+tercile. On a smoke run both real retrievers scored ~zero while `random` scored above
+them.
+
+That is not a finding, it is a broken metric. The overlap distribution across
+query/relevant-target pairs is compressed and low, so the bottom tercile cut sits
+near the mass of the distribution. Any competent retriever ranks the lexically
+similar matches first — correctly — and so fills its top 10 with pairs the definition
+declares irrelevant. The measure punishes the behaviour it should reward, and an
+indiscriminate retriever wins by accident.
+
+**Fix:** a second, query-level slice, which is now the headline. Take the bottom
+tercile of *queries* by mean overlap with their own relevant targets — the queries
+whose same-CWE counterparts are worded least like them — and apply ordinary CWE
+relevance. A lexical retriever has least to work with on exactly these queries, so
+this isolates the terminology-gap effect without penalising correct ranking.
+
+The pair-level version is still reported, labelled strict, with an explicit warning
+that it does not rank the retrievers. It bounds how much of the overall result rests
+on shared wording, which is worth knowing.
+
+**Interview framing:** the general lesson is that a slice definition can encode an
+assumption about what good behaviour looks like, and that assumption can be wrong.
+The tell was `random` beating both real systems — a baseline that exists only to
+establish a floor turned out to be the thing that caught the bug. That is the second
+time in this project a diagnostic output (drop counters in Stage 1, the random
+baseline here) caught a design error faster than the primary metric did.
+
+### Ablation: severity metadata filtering
+Compares dense retrieval with and without `cvss_v31_severity >= HIGH` pushed into
+Chroma, over the subset of queries that are themselves at least HIGH.
+
+Relevance is CWE equality, which severity does not determine, so the filter can only
+shrink the reachable pool — it cannot add a relevant document. The report therefore
+also prints the mean fraction of each query's relevant targets that survive the
+filter, which is the ceiling the filtered retriever works against. Without that
+number a reader could mistake a mechanical consequence of filtering for a retrieval
+failure.
+
+### Determinism
+One seed in config drives query sampling and the random retriever. Sampling iterates
+CWEs in sorted order so the sequence of RNG draws cannot depend on dict ordering.
+Verified by running the harness twice and comparing `metrics.json` with
+`generated_at` removed: byte-identical.
