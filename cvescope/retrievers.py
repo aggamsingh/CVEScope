@@ -30,35 +30,6 @@ def _strip_self_and_truncate(ids: Sequence[str], query_id: str, n: int) -> list[
     return [cid for cid in ids if cid != query_id][:n]
 
 
-class DenseRetriever:
-    """MiniLM embeddings over ChromaDB (cosine)."""
-
-    def __init__(self, collection, model, batch_size: int = 64,
-                 where: dict[str, Any] | None = None, name: str = "dense"):
-        self.collection = collection
-        self.model = model
-        self.batch_size = batch_size
-        self.where = where
-        self.name = name
-
-    def retrieve(self, query_ids: Sequence[str], query_texts: Sequence[str], n: int) -> list[list[str]]:
-        results: list[list[str]] = []
-        for start in range(0, len(query_texts), self.batch_size):
-            batch_ids = query_ids[start : start + self.batch_size]
-            batch_texts = query_texts[start : start + self.batch_size]
-            embeddings = embed(self.model, batch_texts, batch_size=self.batch_size)
-            # n + 1 because the query's own record will occupy one slot
-            res = self.collection.query(
-                query_embeddings=embeddings.tolist(),
-                n_results=n + 1,
-                where=self.where,
-                include=[],
-            )
-            for query_id, ids in zip(batch_ids, res["ids"]):
-                results.append(_strip_self_and_truncate(ids, query_id, n))
-        return results
-
-
 class BM25Retriever:
     """Lexical baseline: Okapi BM25 over the same tokenisation used everywhere."""
 
