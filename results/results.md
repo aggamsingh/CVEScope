@@ -101,7 +101,7 @@ Each slice table is followed by a comparison table giving the observed delta bet
 
 Method: **paired bootstrap over queries, percentile CI**, 10000 replicates, seed 42. Queries are resampled with replacement and the same resampled query indices are used for both retrievers, so the comparison is paired. An interval that straddles zero is marked *not distinguishable* -- the sign of the delta is unresolved at this sample size.
 
-**p-values are none (unadjusted).** Many comparisons are reported (each slice x each metric x each k), and they are different views of one experiment rather than independent hypotheses. Read any single p-value near the threshold as suggestive rather than conclusive. `DECISIONS.md` records the reasoning.
+**Multiple-comparison correction: none (unadjusted).** Many comparisons are reported (each slice x each metric x each k), and they are different views of one experiment rather than independent hypotheses. Read any single p-value near the threshold as suggestive rather than conclusive. `DECISIONS.md` records the reasoning.
 
 The pair-level strict mismatch slice has no comparison table: it does not rank retrievers, so a p-value there would imply a comparison it cannot support.
 

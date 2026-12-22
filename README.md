@@ -9,7 +9,30 @@ A research prototype testing one question:
 The evaluation is the point of this project. The search CLI exists to make the index
 inspectable, not as a product.
 
-**Results are not reproduced in this README.**
+## Key finding
+
+Dense retrieval did not beat BM25. Untuned rank fusion of the two scored highest,
+but that gain does not survive multiple-comparison correction.
+
+Overall results on 500 queries, near-duplicates excluded, copied from
+[`results/metrics.json`](results/metrics.json):
+
+| Retriever | P@1 | MRR@10 | P@10 |
+|---|---|---|---|
+| dense (MiniLM) | 0.4720 | 0.5786 | 0.3870 |
+| BM25 | 0.4800 | 0.5809 | 0.3788 |
+| RRF (dense + BM25) | 0.5100 | 0.6110 | 0.3952 |
+
+- **Dense vs BM25: no significant difference.** No precision or MRR comparison is
+  distinguishable in any slice, including the lexical-mismatch slice the hypothesis
+  is about. Overall MRR@10 delta is -0.0023, 95% CI [-0.0362, +0.0313], p = 0.89
+  (paired bootstrap).
+- **RRF's gain is not significant after correction.** RRF vs dense MRR@10 is
+  +0.0323, 95% CI [+0.0115, +0.0533], p = 0.0028 unadjusted. Across all 234
+  comparisons in the report, no p-value survives Bonferroni, Holm or
+  Benjamini–Hochberg correction at 0.05.
+
+The rest of the results are not reproduced in this README.
 
 - [`REPORT.md`](REPORT.md) is the technical report: objective, data, methodology,
   results with confidence intervals, discussion, limitations and future work. Read
@@ -59,7 +82,7 @@ Four steps, in order. Each is idempotent — rerunning costs nothing.
 ```bash
 python ingest.py          # 1. fetch NVD records -> data/cves.parquet
 python build_index.py     # 2. embed + store     -> data/chroma/
-python search.py --query "..." --k 10
+python search.py --query "..." --k 10   # 3. inspect the index
 python evaluate.py        # 4. the experiment    -> results/
 ```
 

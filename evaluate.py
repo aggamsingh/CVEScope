@@ -372,10 +372,11 @@ def render_markdown(payload: dict[str, Any], k_values: Sequence[int]) -> str:
         "marked *not distinguishable* -- the sign of the delta is unresolved at this "
         "sample size.".format(sig["method"], sig["n_bootstrap"], sig["seed"]))
     add("")
-    add("**p-values are {}.** Many comparisons are reported (each slice x each "
-        "metric x each k), and they are different views of one experiment rather than "
-        "independent hypotheses. Read any single p-value near the threshold as "
-        "suggestive rather than conclusive. `DECISIONS.md` records the reasoning."
+    add("**Multiple-comparison correction: {}.** Many comparisons are reported "
+        "(each slice x each metric x each k), and they are different views of one "
+        "experiment rather than independent hypotheses. Read any single p-value near "
+        "the threshold as suggestive rather than conclusive. `DECISIONS.md` records "
+        "the reasoning."
         .format(sig["multiple_comparison_correction"]))
     add("")
     add("The pair-level strict mismatch slice has no comparison table: it does not "
