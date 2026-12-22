@@ -30,9 +30,10 @@ Overall results on 500 queries, near-duplicates excluded, copied from
 - **RRF's gain is not significant after correction.** RRF vs dense MRR@10 is
   +0.0323, 95% CI [+0.0115, +0.0533], p = 0.0028 unadjusted. Across all 234
   comparisons in the report, no p-value survives Bonferroni, Holm or
-  Benjamini–Hochberg correction at 0.05.
+  Benjamini–Hochberg correction at 0.05. Check with `python corrections.py`, which
+  reads the stored p-values from `metrics.json` and writes nothing.
 
-The rest of the results are not reproduced in this README.
+Full results and method are in the files below.
 
 - [`REPORT.md`](REPORT.md) is the technical report: objective, data, methodology,
   results with confidence intervals, discussion, limitations and future work. Read
@@ -287,10 +288,11 @@ scoring function on hand-worked examples.
 
 ```
 config.yaml            all tunables
-ingest.py              stage 1: fetch + flatten
-build_index.py         stage 2: embed + store
-search.py              stage 2: search CLI
-evaluate.py            stage 3: the experiment
+ingest.py              step 1: fetch + flatten
+build_index.py         step 2: embed + store
+search.py              step 3: search CLI
+evaluate.py            step 4: the experiment
+corrections.py         Bonferroni / Holm / BH over metrics.json (read-only)
 cvescope/
   config.py            config loading, path resolution
   nvd.py               NVD API client: pagination, caching, backoff
